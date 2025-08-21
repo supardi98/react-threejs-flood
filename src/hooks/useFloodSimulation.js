@@ -22,40 +22,7 @@ export const useFloodStore = create((set, get) => ({
   rainSteps: [],
 
   // tanki
-  tankiList: [
-    new Tanki({
-      id: 1,
-      x: 5,
-      z: 5,
-      l: 2,
-      w: 2,
-      d: 1.5,
-      color: 0xff0000,
-      tankiTertanam: false,
-    }),
-    new Tanki({
-      id: 2,
-      x: 10,
-      z: 8,
-      l: 3,
-      w: 2,
-      d: 2,
-      color: 0x00ff00,
-      tankiTertanam: true,
-      fractionTertanam: 0.7,
-    }),
-    new Tanki({
-      id: 3,
-      x: 15,
-      z: 12,
-      l: 2,
-      w: 2,
-      d: 1,
-      color: 0x0000ff,
-      tankiTertanam: true,
-      fractionTertanam: 1,
-    }),
-  ],
+  tankiList: [],
   isAddingTanki: false, // untuk menandai apakah sedang dalam mode penambahan tanki
   previewTankiPos: null, // untuk preview tanki yang akan ditambahkan
   setIsAddingTanki: (isAdding) => {
