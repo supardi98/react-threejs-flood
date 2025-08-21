@@ -1,0 +1,344 @@
+import React, { useEffect, useRef, useState } from "react";
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import * as GeoTIFF from "geotiff";
+
+// --- Load TIFF ---
+async function loadTiff(url) {
+  const tiff = await GeoTIFF.fromUrl(url);
+  const img = await tiff.getImage();
+  const raster = await img.readRasters();
+  const width = img.getWidth();
+  const height = img.getHeight();
+  const arr1D = raster[0];
+
+  // 🔹 reshape ke 2D
+  const arr2D = Array.from({ length: height }, (_, y) =>
+    Array.from({ length: width }, (_, x) => arr1D[y * width + x])
+  );
+
+  return { data: arr2D, width, height };
+}
+
+// --- LULC koefisien & warna
+const lulcCoeff = { 1: 0.2, 2: 0.9, 3: 0.5, 4: 1.0 };
+const lulcColor = { 1: 0x228b22, 2: 0x808080, 3: 0xffd700, 4: 0x1e90ff };
+
+// --- Flow step
+function flowStep(DEM, floodDepth, rows, cols, flowRate = 0.5) {
+  const newDepth = floodDepth.map((r) => [...r]);
+  const neighbors = [
+    [-1, 0], [1, 0], [0, -1], [0, 1],
+    [-1, -1], [-1, 1], [1, -1], [1, 1],
+  ];
+  const velocityX = Array.from({ length: rows }, () => Array(cols).fill(0));
+  const velocityZ = Array.from({ length: rows }, () => Array(cols).fill(0));
+
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < cols; j++) {
+      const h = DEM[i][j] + floodDepth[i][j];
+      let totalDiff = 0;
+      const lower = [];
+      for (const [di, dj] of neighbors) {
+        const ni = i + di, nj = j + dj;
+        if (ni < 0 || ni >= rows || nj < 0 || nj >= cols) continue;
+        const nh = DEM[ni][nj] + floodDepth[ni][nj];
+        if (h > nh) {
+          totalDiff += h - nh;
+          lower.push([ni, nj, nh, di, dj]);
+        }
+      }
+      if (totalDiff === 0) continue;
+      for (const [ni, nj, nh, di, dj] of lower) {
+        const flow = ((h - nh) / totalDiff) * floodDepth[i][j] * flowRate;
+        newDepth[i][j] -= flow;
+        newDepth[ni][nj] += flow;
+        velocityX[i][j] += flow * di;
+        velocityZ[i][j] += flow * dj;
+      }
+    }
+  }
+  return { newDepth, velocityX, velocityZ };
+}
+
+// --- Velocity color
+function velocityColor(v) {
+  const c = new THREE.Color();
+  if (v < 0.2) c.set(0x1e90ff);
+  else if (v < 0.5) c.set(0x00ff00);
+  else if (v < 1.0) c.set(0xffff00);
+  else c.set(0xff4500);
+  return c;
+}
+
+// --- Tanki class
+class Tanki {
+  constructor(x, z, length, width, depth) {
+    this.x = x;
+    this.z = z;
+    this.length = length;
+    this.width = width;
+    this.depth = depth;
+    this.maxVolume = length * width * depth;
+    this.currentVolume = 0;
+    this.mesh = null;
+    this.waterMesh = null;
+  }
+  absorb(floodDepth, cols, rows) {
+    const halfL = Math.floor(this.length / 2),
+      halfW = Math.floor(this.width / 2);
+    for (let i = 0; i < rows; i++) {
+      for (let j = 0; j < cols; j++) {
+        if (Math.abs(j - this.x) <= halfL && Math.abs(i - this.z) <= halfW) {
+          let available = this.maxVolume - this.currentVolume;
+          let waterHere = floodDepth[i][j];
+          if (waterHere > 0 && available > 0) {
+            let taken = Math.min(waterHere, available);
+            floodDepth[i][j] -= taken;
+            this.currentVolume += taken;
+          }
+        }
+      }
+    }
+    if (this.waterMesh)
+      this.waterMesh.scale.y = this.currentVolume / this.maxVolume;
+  }
+  createMesh(cols, rows, scene) {
+    const geom = new THREE.BoxGeometry(this.length, this.depth, this.width);
+    const mat = new THREE.MeshPhongMaterial({
+      color: 0x0000ff, transparent: true, opacity: 0.3, wireframe: true
+    });
+    this.mesh = new THREE.Mesh(geom, mat);
+    this.mesh.position.set(this.x - cols / 2, this.depth / 2, this.z - rows / 2);
+    scene.add(this.mesh);
+    console.log("Add Tanki at", this.x, this.z);
+
+    const waterGeom = new THREE.BoxGeometry(this.length * 0.95, 1, this.width * 0.95);
+    const waterMat = new THREE.MeshPhongMaterial({
+      color: 0x00aaff, transparent: true, opacity: 0.7,
+    });
+    this.waterMesh = new THREE.Mesh(waterGeom, waterMat);
+    this.waterMesh.position.set(this.x - cols / 2, 0.5, this.z - rows / 2);
+    scene.add(this.waterMesh);
+  }
+}
+
+// --- React Component
+export default function FloodSimulation() {
+  const containerRef = useRef();
+  const sceneRef = useRef(null);
+  const DEMRef = useRef(null);
+  const LULCRef = useRef(null);
+  const tankiListRef = useRef([]);
+  const runningRef = useRef(false);
+  const currentStepRef = useRef(0);
+
+  const [rainInfo, setRainInfo] = useState("");
+  const [tankParams, setTankParams] = useState({ x: 50, z: 50, l: 5, w: 5, d: 2 });
+
+  useEffect(() => {
+    let scene, camera, renderer, controls;
+    let terrain, water, waterGeom, waterColors, vertices;
+    let arrowMesh;
+    let floodDepth, velocityX, velocityZ;
+    let rainfallSchedule, rainSteps, timestepMin, stepsPerHour;
+    const dummy = new THREE.Object3D();
+
+    async function init() {
+      const dem = await loadTiff("/dem.tif");
+      const lulc = await loadTiff("/lulc.tif");
+      DEMRef.current = dem;
+      LULCRef.current = lulc;
+
+      const rows = dem.height, cols = dem.width;
+
+      // --- scene setup
+      scene = new THREE.Scene();
+      sceneRef.current = scene;
+      scene.background = new THREE.Color(0x87ceeb);
+      camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 1, 2000);
+      camera.position.set(cols / 2, 200, rows / 2);
+
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      containerRef.current.appendChild(renderer.domElement);
+      controls = new OrbitControls(camera, renderer.domElement);
+
+      scene.add(new THREE.AmbientLight(0x888888));
+      const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+      dirLight.position.set(100, 200, 100);
+      scene.add(dirLight);
+
+      // --- terrain
+      const geom = new THREE.PlaneGeometry(cols, rows, cols - 1, rows - 1);
+      vertices = geom.attributes.position;
+      for (let i = 0; i < vertices.count; i++) {
+        const y = Math.floor(i / cols), x = i % cols;
+        vertices.setZ(i, dem.data[y][x] / 10);
+      }
+      const colors = [];
+      for (let i = 0; i < vertices.count; i++) {
+        const y = Math.floor(i / cols), x = i % cols;
+        const val = lulc.data[y][x];
+        const c = new THREE.Color(lulcColor[val] || 0xffffff);
+        colors.push(c.r, c.g, c.b);
+      }
+      geom.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+      geom.computeVertexNormals();
+      terrain = new THREE.Mesh(
+        geom,
+        new THREE.MeshPhongMaterial({ vertexColors: true, side: THREE.DoubleSide })
+      );
+      terrain.rotation.x = -Math.PI / 2;
+      scene.add(terrain);
+
+      // --- water mesh
+      waterGeom = new THREE.PlaneGeometry(cols, rows, cols - 1, rows - 1);
+      waterColors = new Float32Array(vertices.count * 3);
+      waterGeom.setAttribute("color", new THREE.BufferAttribute(waterColors, 3));
+      water = new THREE.Mesh(
+        waterGeom,
+        new THREE.MeshPhongMaterial({ vertexColors: true, transparent: true, opacity: 0.7, side: THREE.DoubleSide })
+      );
+      water.rotation.x = -Math.PI / 2;
+      scene.add(water);
+
+      // --- arrows
+      const arrowGeom = new THREE.CylinderGeometry(0, 0.05, 0.2, 4, 1);
+      const arrowMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      const stepArrow = 4;
+      const instanceCount = Math.ceil(rows / stepArrow) * Math.ceil(cols / stepArrow);
+      arrowMesh = new THREE.InstancedMesh(arrowGeom, arrowMat, instanceCount);
+      // scene.add(arrowMesh);
+
+      // --- state arrays
+      floodDepth = Array.from({ length: rows }, () => Array(cols).fill(0));
+      velocityX = Array.from({ length: rows }, () => Array(cols).fill(0));
+      velocityZ = Array.from({ length: rows }, () => Array(cols).fill(0));
+
+      // --- rainfall
+      rainfallSchedule = [{ hour: 1, mm: 50 }, { hour: 2, mm: 70 }];
+      timestepMin = 10;
+      stepsPerHour = 60 / timestepMin;
+      rainSteps = [];
+      rainfallSchedule.forEach((r) => {
+        const perStep = r.mm / stepsPerHour;
+        for (let i = 0; i < stepsPerHour; i++) rainSteps.push(perStep);
+      });
+      setRainInfo(rainfallSchedule.map((r) => `${r.mm}mm/${r.hour}h`).join(", "));
+
+      // --- simulation step
+      function simulateStep() {
+        if (!runningRef.current || currentStepRef.current >= rainSteps.length) return;
+        const rainPerStep = rainSteps[currentStepRef.current];
+        currentStepRef.current++;
+
+        for (let i = 0; i < rows; i++) {
+          for (let j = 0; j < cols; j++) {
+            floodDepth[i][j] += (rainPerStep * (lulcCoeff[lulc.data[i][j]] || 0.5)) / 1000;
+          }
+        }
+
+        tankiListRef.current.forEach((t) => t.absorb(floodDepth, cols, rows));
+
+        const res = flowStep(
+          dem.data.map(row => row.map(v => v / 10)), // DEM scale
+          floodDepth,
+          rows,
+          cols,
+          0.5
+        );
+        floodDepth = res.newDepth;
+        velocityX = res.velocityX;
+        velocityZ = res.velocityZ;
+
+        // update meshes...
+        for (let i = 0; i < vertices.count; i++) {
+          const y = Math.floor(i / cols), x = i % cols;
+          const baseZ = vertices.getZ(i);
+          waterGeom.attributes.position.setZ(i, baseZ + floodDepth[y][x] * 20);
+          const vmag = Math.sqrt(velocityX[y][x] ** 2 + velocityZ[y][x] ** 2);
+          const c = velocityColor(vmag);
+          waterColors[i * 3] = c.r; waterColors[i * 3 + 1] = c.g; waterColors[i * 3 + 2] = c.b;
+        }
+        waterGeom.attributes.position.needsUpdate = true;
+        waterGeom.attributes.color.needsUpdate = true;
+
+        let idx = 0;
+        for (let i = 0; i < rows; i += stepArrow) {
+          for (let j = 0; j < cols; j += stepArrow) {
+            const vx = velocityX[i][j], vz = velocityZ[i][j];
+            const vel = new THREE.Vector3(vx, 0, vz);
+            dummy.position.set(j - cols / 2, floodDepth[i][j] * 20 + 0.5, i - rows / 2);
+            if (vel.length() > 0) {
+              vel.normalize();
+              dummy.rotation.y = Math.atan2(vel.x, vel.z);
+              dummy.scale.set(1, Math.min(vel.length() * 5, 1), 1);
+            } else {
+              dummy.scale.set(0.01, 0.01, 0.01);
+            }
+            dummy.updateMatrix();
+            arrowMesh.setMatrixAt(idx++, dummy.matrix);
+          }
+        }
+        arrowMesh.instanceMatrix.needsUpdate = true;
+      }
+
+      // --- loop animate + simulate
+      function animate() {
+        requestAnimationFrame(animate);
+        if (runningRef.current) simulateStep();
+        controls.update();
+        renderer.render(scene, camera);
+      }
+      animate();
+    }
+
+    init();
+    return () => {
+      if (renderer) {
+        renderer.dispose();
+        containerRef.current.innerHTML = "";
+      }
+    };
+  }, []);
+
+  // --- handlers
+  function handleAddTanki() {
+    if (!sceneRef.current || !DEMRef.current) return;
+    const { x, z, l, w, d } = tankParams;
+    const rows = DEMRef.current.height, cols = DEMRef.current.width;
+    const tank = new Tanki(x, z, l, w, d);
+    tank.createMesh(cols, rows, sceneRef.current);
+    tankiListRef.current.push(tank);
+  }
+
+  function handleStart() {
+    currentStepRef.current = 0;
+    runningRef.current = true;
+  }
+  function handleStop() {
+    runningRef.current = false;
+  }
+
+  return (
+    <div>
+      <div id="ui" style={{ position: "absolute", top: 10, left: 10, background: "rgba(0,0,0,0.5)", padding: 10, color: "white" }}>
+        <div>Rainfall: <span>{rainInfo}</span></div>
+        <div>
+          Tanki Pos (X,Z):{" "}
+          <input type="number" value={tankParams.x} onChange={(e) => setTankParams({ ...tankParams, x: +e.target.value })} style={{ width: 50 }} />
+          <input type="number" value={tankParams.z} onChange={(e) => setTankParams({ ...tankParams, z: +e.target.value })} style={{ width: 50 }} />
+          Size (L,W,D):{" "}
+          <input type="number" value={tankParams.l} onChange={(e) => setTankParams({ ...tankParams, l: +e.target.value })} style={{ width: 40 }} />
+          <input type="number" value={tankParams.w} onChange={(e) => setTankParams({ ...tankParams, w: +e.target.value })} style={{ width: 40 }} />
+          <input type="number" value={tankParams.d} onChange={(e) => setTankParams({ ...tankParams, d: +e.target.value })} style={{ width: 40 }} />
+          <button onClick={handleAddTanki}>Add Tanki</button>
+        </div>
+        <button onClick={handleStart}>Start Simulation</button>
+        <button onClick={handleStop}>Stop</button>
+      </div>
+      <div ref={containerRef} />
+    </div>
+  );
+}
