@@ -15,7 +15,7 @@ import { RepeatWrapping, TextureLoader } from "three";
 const lulcCoeff = { 0: 0.0, 1: 10, 2: 2, 3: 30 };
 const lulcColor = { 0: 0x000000, 1: 0x808080, 2: 0x1e90ff, 3: 0x228b22 };
 
-const folder = "/semarang/";
+const folder = "/sidoarjo/";
 const App = () => {
   const DEM = useFloodStore((s) => s.DEM);
   const LULC = useFloodStore((s) => s.LULC);
