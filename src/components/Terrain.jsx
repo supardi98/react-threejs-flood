@@ -4,11 +4,12 @@ import * as THREE from "three";
 import { useFloodStore } from "../hooks/useFloodSimulation";
 import Tanki from "../models/tanki";
 
-export default function Terrain({ DEM, LULC, lulcColor, updateInterval = 100 }) {
+export default function Terrain({ DEM, LULC, lulcColor, texture = null, updateInterval = 100 }) {
     const terrainRef = useRef();
     const proxyRef = useRef();
     const isAddingTanki = useFloodStore((s) => s.isAddingTanki);
     const setIsAddingTanki = useFloodStore((s) => s.setIsAddingTanki);
+    const previewTankiTransform = useFloodStore((s) => s.previewTankiTransform);
 
     const previewTankiPos = useFloodStore((state) => state.previewTankiPos);
     const addTanki = useFloodStore((s) => s.addTanki);
@@ -95,23 +96,33 @@ export default function Terrain({ DEM, LULC, lulcColor, updateInterval = 100 }) 
         // id = random integer
         const id = Math.floor(Math.random() * 10000);
 
-        // prompt untuk l,w,d
-        const l = prompt("Masukkan panjang tanki (l):", "2");
-        const w = prompt("Masukkan lebar tanki (w):", "2");
-        const d = prompt("Masukkan kedalaman tanki (d):", "1.5");
 
-        // addTanki(new Tanki({
-        //     id: id,
-        //     x: previewTankiPos.x,
-        //     yBase: previewTankiPos.y,
-        //     z: previewTankiPos.z,
-        //     l: l ? parseFloat(l) : 2,
-        //     w: w ? parseFloat(w) : 2,
-        //     d: d ? parseFloat(d) : 1.5,
-        //     fractionTertanam: 1,
-        //     color: 0xff0000,
-        //     tankiTertanam: true,
-        // }));
+
+        const rows = DEM.data.length;
+        const cols = DEM.data[0].length;
+
+        const offsetX = -cols / 2;
+        const offsetZ = -rows / 2;
+
+        const x = previewTankiPos.x - (offsetX + 0.5);
+        const z = previewTankiPos.z - (offsetZ + 0.5);
+
+        const l = previewTankiTransform.l;
+        const w = previewTankiTransform.w;
+        const d = previewTankiTransform.d;
+
+        addTanki(new Tanki({
+            id: id,
+            x: x,
+            // yBase: previewTankiPos.y,
+            z: z,
+            l: l ? parseFloat(l) : 2,
+            w: w ? parseFloat(w) : 2,
+            d: d ? parseFloat(d) : 1.5,
+            fractionTertanam: 1,
+            color: 0xff0000,
+            tankiTertanam: true,
+        }));
     };
 
     if (!geom) return null;
@@ -123,7 +134,8 @@ export default function Terrain({ DEM, LULC, lulcColor, updateInterval = 100 }) 
 
             // onPointerMove={isAddingTanki && handleMove} onClick={isAddingTanki && handleClick}
             >
-                <meshPhongMaterial vertexColors side={THREE.DoubleSide} />
+                {texture ? <meshStandardMaterial map={texture} side={THREE.DoubleSide} /> : <meshPhongMaterial vertexColors side={THREE.DoubleSide} />
+                }
             </mesh>
             <mesh ref={proxyRef} rotation-x={-Math.PI / 2}>
                 <planeGeometry args={[DEM.width, DEM.height, 1, 1]} />

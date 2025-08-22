@@ -32,7 +32,16 @@ export default function SimulationControls() {
 
     const handleClickAddTanki = () => {
         // Logic to add a tanki can be implemented here
-        setIsAddingTanki(true);
+        // prompt untuk l,w,d
+        const l = prompt("Masukkan panjang tanki (l) m:", "2");
+        const w = prompt("Masukkan lebar tanki (w) m:", "2");
+        const d = prompt("Masukkan kedalaman tanki (d) m:", "1.5");
+
+        setIsAddingTanki(true, {
+            l: l ? parseFloat(l) : 2,
+            w: w ? parseFloat(w) : 2,
+            d: d ? parseFloat(d) : 1.5,
+        });
         setDisabledSpectatorControl();
         console.log("Add Tanki button clicked");
     };

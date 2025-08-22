@@ -103,6 +103,14 @@ export default function Water({
         const colors = geom.attributes.color.array;
         const alphas = geom.attributes.alpha.array;
 
+        let maxDepth = 0;
+        for (let i = 0; i < rows; i++) {
+            for (let j = 0; j < cols; j++) {
+                const d = floodDepth?.[i * demStep]?.[j * demStep] ?? 0;
+                if (d > maxDepth) maxDepth = d;
+            }
+        }
+
         for (let i = 0; i < vertices.count; i++) {
             const y = Math.floor(i / cols);
             const x = i % cols;
@@ -110,18 +118,25 @@ export default function Water({
             if (demHeight < 0) demHeight = 0;
 
             const depth = floodDepth?.[y * demStep]?.[x * demStep] ?? 0;
-            vertices.setZ(i, demHeight + depth * 20);
+            vertices.setZ(i, demHeight + depth * DEM.scaleY / DEM.maxDEM);
 
-            const vmag = Math.sqrt(
-                (velocityX?.[y * demStep]?.[x * demStep] ?? 0) ** 2 +
-                (velocityZ?.[y * demStep]?.[x * demStep] ?? 0) ** 2
-            );
-            const c = velocityColor(vmag);
+            // warna warna berdasarkan kedalaman, diambil dari 0 sampai maxDepth
+            const t = maxDepth > 0 ? depth / maxDepth : 0;
+            const c = velocityColor(t);
+            alphas[i] = depth > 0 ? 0.7 : 0; // depth → alpha
+
+            // warna vmag berdasarkan kecepatan
+            // const vmag = Math.sqrt(
+            //     (velocityX?.[y * demStep]?.[x * demStep] ?? 0) ** 2 +
+            //     (velocityZ?.[y * demStep]?.[x * demStep] ?? 0) ** 2
+            // );
+            // const c = velocityColor(vmag);
+            // alphas[i] = Math.min(Math.max(depth / 5, 0.15), 0.8); // depth → alpha
 
             colors[i * 3] = c.r;
             colors[i * 3 + 1] = c.g;
             colors[i * 3 + 2] = c.b;
-            alphas[i] = Math.min(Math.max(depth / 5, 0.15), 0.8); // depth → alpha
+
         }
 
         vertices.needsUpdate = true;
@@ -159,10 +174,10 @@ export default function Water({
 
     return (
         <>
-            <mesh ref={meshRef} geometry={geom} rotation-x={-Math.PI / 2} material={waterMaterial} />
-            {arrowCount > 0 && (
+            <mesh ref={meshRef} geometry={geom} rotation-x={-Math.PI / 2} material={waterMaterial} wireframe />
+            {/* {arrowCount > 0 && (
                 <instancedMesh ref={arrowMeshRef} args={[arrowGeometry, arrowMaterial, arrowCount]} />
-            )}
+            )} */}
         </>
     );
 }

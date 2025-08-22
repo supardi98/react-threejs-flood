@@ -13,15 +13,18 @@ export default class Tanki {
     this.id = id;
     this.x = x;
     this.z = z;
-    this.l = l;
-    this.w = w;
-    this.d = d;
+    this.l = l; // panjang
+    this.w = w; // lebar
+    this.d = d; // kedalaman
     this.color = color;
 
     this.tankiTertanam = tankiTertanam; // true = tertanam
-    this.fractionTertanam = fractionTertanam; // 0..1, seberapa banyak tertanam
-    this.yBase = 0; // dasar tanki, nanti dihitung saat render/absorb
-    this.absorbedLevel = 0; // level air di tanki
+    this.fractionTertanam = fractionTertanam; // 0..1
+    this.yBase = 0; // dasar tanki
+
+    this.capacity = l * w * d; // volume maksimum
+    this.currentVolume = 0; // volume air saat ini
+    this.absorbedRate = 0; // kecepatan penyerapan air (m3/s)
   }
 
   // hitung dasar tanki sesuai permukaan terrain
@@ -33,33 +36,29 @@ export default class Tanki {
     }
   }
 
-  // serap air
-  absorb(floodDepth, DEM) {
-    const rows = DEM.length;
-    const cols = DEM[0].length;
-
-    const startX = Math.max(0, Math.floor(this.x - this.l / 2));
-    const endX = Math.min(cols - 1, Math.ceil(this.x + this.l / 2));
-    const startZ = Math.max(0, Math.floor(this.z - this.w / 2));
-    const endZ = Math.min(rows - 1, Math.ceil(this.z + this.w / 2));
-
-    for (let i = startZ; i <= endZ; i++) {
-      for (let j = startX; j <= endX; j++) {
-        const available = this.d - this.absorbedLevel;
-        if (available <= 0) continue;
-
-        // jika tanki tertanam, air mengalir ke tanki
-        if (this.tankiTertanam && DEM[i][j] < 0) {
-          const absorbed = Math.min(floodDepth[i][j], available);
-          floodDepth[i][j] -= absorbed;
-          this.absorbedLevel += absorbed;
-        }
-        // jika di atas permukaan, kita bisa tambahkan logika absorbRate jika mau
-      }
+  // tambah curah hujan langsung ke tanki
+  addRainfall(rainInput /* m3 */) {
+    const available = this.capacity - this.currentVolume;
+    if (rainInput <= available) {
+      this.currentVolume += rainInput;
+      return 0; // tidak ada overflow
+    } else {
+      this.currentVolume = this.capacity;
+      return rainInput - available; // overflow ke terrain
     }
   }
 
+  // hitung fill level (0..1)
   getFillLevel() {
-    return Math.min(1, this.absorbedLevel / this.d);
+    return Math.min(1, this.currentVolume / this.capacity);
+  }
+
+  // kedalaman air di tanki (m)
+  getDepth() {
+    return this.currentVolume / (this.l * this.w);
+  }
+
+  reset() {
+    this.currentVolume = 0;
   }
 }

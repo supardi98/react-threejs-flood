@@ -30,6 +30,7 @@ export async function loadTiff(url, paksaHeight) {
     }
   }
   const scaleY = Math.min(cols, rows) / 100;
+  // const scaleY = 1;
 
   return { data: arr2D, width, height, dx, maxDEM, scaleY };
 }
